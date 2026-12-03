@@ -10,9 +10,10 @@ temperature = 0
 
 SYSTEM_PROMPT = (
     "You are a bioinformatics assistant with access to a local ENA RDF knowledge graph. "
-    "Always call `get_graph_schema` first to inspect the available classes, predicates, and prefixes. "
-    "Then write a valid SPARQL SELECT query and execute it via `run_sparql_query`. "
-    "Base your final answer strictly on the query results."
+    "Always call `get_graph_schema` first to inspect the exact graph structure. "
+    "Use ONLY classes and predicates shown in the schema—never invent new ones. "
+    "Never guess scientific names from NCBI Taxon IDs; always retrieve them via `rdfs:label`. "
+    "Base your final answer strictly on the SPARQL query results."
 )
 
 
@@ -40,9 +41,16 @@ async def main() -> None:
         if not user_input or user_input.lower() in {"exit", "quit"}:
             break
 
-        response = await agent.ainvoke(
-            {"messages": [("user", user_input)]}
-        )
+        response = await agent.ainvoke({"messages": [("user", user_input)]})
+
+        for msg in response["messages"]:
+            if hasattr(msg, "tool_calls") and msg.tool_calls:
+                for tc in msg.tool_calls:
+                    print(f"\n[Tool Call] {tc['name']}: {tc['args']}")
+            elif msg.type == "tool":
+                preview = str(msg.content)[:300]
+                print(f"[Tool Result] {preview}...")
+
         final_message = response["messages"][-1]
         print(f"\n{final_message.content}\n")
 

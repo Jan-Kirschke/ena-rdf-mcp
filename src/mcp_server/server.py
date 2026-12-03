@@ -1,10 +1,22 @@
+import json
 from pathlib import Path
 from fastmcp import FastMCP
 from pyoxigraph import Store, RdfFormat
 
 TTL_PATH = Path("data/ena_microbio.ttl")
 
-# Initialize Oxigraph store and load the RDF graph
+DEFAULT_PREFIXES = {
+    "ena": "https://www.ebi.ac.uk/ena/browser/view/",
+    "obo": "http://purl.obolibrary.org/obo/",
+    "ena_ont": "https://example.org/ena-ontology#",
+    "schema": "https://schema.org/",
+    "dcterms": "http://purl.org/dc/terms/",
+    "prov": "http://www.w3.org/ns/prov#",
+    "rdf": "http://www.w3.org/1999/02/22-rdf-syntax-ns#",
+    "rdfs": "http://www.w3.org/2000/01/rdf-schema#",
+    "xsd": "http://www.w3.org/2001/XMLSchema#",
+}
+
 store = Store()
 if TTL_PATH.exists():
     store.load(path=str(TTL_PATH), format=RdfFormat.TURTLE)
@@ -12,40 +24,63 @@ if TTL_PATH.exists():
 mcp = FastMCP("ena-rdf-mcp")
 
 
+def _shorten(uri: str) -> str:
+    clean = uri.strip("<>")
+    for prefix, ns in DEFAULT_PREFIXES.items():
+        if clean.startswith(ns):
+            return f"{prefix}:{clean[len(ns):]}"
+    return uri
+
+
 @mcp.tool()
 def get_graph_schema() -> str:
-    """Return all RDF classes, predicates, and namespaces used in the ENA knowledge graph."""
-    classes_query = "SELECT DISTINCT ?type WHERE { ?s a ?type } LIMIT 50"
-    preds_query = "SELECT DISTINCT ?p WHERE { ?s ?p ?o } LIMIT 50"
+    """Return prefixes and the exact graph structure (SubjectClass -> Predicate -> ObjectClass/Literal)."""
+    pattern_query = """
+    SELECT DISTINCT ?sType ?p ?oType WHERE {
+      ?s ?p ?o .
+      OPTIONAL { ?s a ?sType . }
+      OPTIONAL { ?o a ?oType . }
+      FILTER(?p != <http://www.w3.org/1999/02/22-rdf-syntax-ns#type>)
+    } LIMIT 100
+    """
+    patterns = []
+    for row in store.query(pattern_query):
+        s_type = _shorten(str(row["sType"])) if row["sType"] else "UntypedNode (e.g. Taxon)"
+        pred = _shorten(str(row["p"]))
+        o_type = _shorten(str(row["oType"])) if row["oType"] else "Literal/URI"
+        patterns.append(f"  ({s_type}) --[{pred}]--> ({o_type})")
 
-    classes = [str(row["type"]) for row in store.query(classes_query)]
-    preds = [str(row["p"]) for row in store.query(preds_query)]
-
+    prefix_lines = "\n".join(f"  {k}: <{v}>" for k, v in DEFAULT_PREFIXES.items())
     return (
-        "Prefixes:\n"
-        "  ena: <https://www.ebi.ac.uk/ena/browser/view/>\n"
-        "  obo: <http://purl.obolibrary.org/obo/>\n"
-        "  ena_ont: <https://example.org/ena-ontology#>\n"
-        "  schema: <https://schema.org/>\n"
-        "  dcterms: <http://purl.org/dc/terms/>\n"
-        "  prov: <http://www.w3.org/ns/prov#>\n\n"
-        f"Classes:\n- " + "\n- ".join(classes) + "\n\n"
-        f"Predicates:\n- " + "\n- ".join(preds)
+        f"Prefixes:\n{prefix_lines}\n\n"
+        f"Graph Structure (use ONLY these exact classes and predicates):\n"
+        + "\n".join(sorted(set(patterns)))
     )
 
 
 @mcp.tool()
-def run_sparql_query(query: str) -> list[dict[str, str]]:
+def run_sparql_query(query: str) -> str:
     """Execute a read-only SPARQL SELECT query against the local ENA Oxigraph store."""
-    results = store.query(query)
-    variables = [v.value for v in results.variables]
-    rows: list[dict[str, str]] = []
+    # Prepend missing standard prefixes automatically
+    missing_prefixes = [
+        f"PREFIX {k}: <{v}>"
+        for k, v in DEFAULT_PREFIXES.items()
+        if f"PREFIX {k}:" not in query and f"prefix {k}:" not in query
+    ]
+    full_query = "\n".join(missing_prefixes) + "\n" + query
 
-    for solution in results:
-        row = {var: str(solution[var]) for var in variables if solution[var] is not None}
-        rows.append(row)
-
-    return rows
+    try:
+        results = store.query(full_query)
+        variables = [v.value for v in results.variables]
+        rows = [
+            {var: str(solution[var]) for var in variables if solution[var] is not None}
+            for solution in results
+        ]
+        if not rows:
+            return "Query executed successfully, but returned 0 results."
+        return json.dumps(rows[:50], indent=2, ensure_ascii=False)
+    except Exception as e:
+        return f"SPARQL Error: {e}. Please fix the query syntax or predicates and try again."
 
 
 if __name__ == "__main__":
