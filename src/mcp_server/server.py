@@ -36,24 +36,30 @@ def _shorten(uri: str) -> str:
 def get_graph_schema() -> str:
     """Return prefixes and the exact graph structure (SubjectClass -> Predicate -> ObjectClass/Literal)."""
     pattern_query = """
-    SELECT DISTINCT ?sType ?p ?oType WHERE {
-      ?s ?p ?o .
-      OPTIONAL { ?s a ?sType . }
-      OPTIONAL { ?o a ?oType . }
-      FILTER(?p != <http://www.w3.org/1999/02/22-rdf-syntax-ns#type>)
-    } LIMIT 100
-    """
+                    SELECT DISTINCT ?sType ?p ?oType (isIRI(?o) AS ?oIsIri) WHERE {
+                        ?s ?p ?o .
+                        OPTIONAL { ?s a ?sType . }
+                        OPTIONAL { ?o a ?oType . }
+                        FILTER(?p != <http://www.w3.org/1999/02/22-rdf-syntax-ns#type>)
+                    } LIMIT 100
+                    """
     patterns = []
     for row in store.query(pattern_query):
-        s_type = _shorten(str(row["sType"])) if row["sType"] else "UntypedNode (e.g. Taxon)"
+        s_type = _shorten(str(row["sType"])) if row["sType"] else "?untyped_uri [no rdf:type]"
         pred = _shorten(str(row["p"]))
-        o_type = _shorten(str(row["oType"])) if row["oType"] else "Literal/URI"
+        if row["oType"]:
+            o_type = _shorten(str(row["oType"]))
+        elif row["oIsIri"].value == "true":
+            o_type = "?untyped_uri [no rdf:type]"
+        else:
+            o_type = "Literal"
         patterns.append(f"  ({s_type}) --[{pred}]--> ({o_type})")
 
     prefix_lines = "\n".join(f"  {k}: <{v}>" for k, v in DEFAULT_PREFIXES.items())
     return (
         f"Prefixes:\n{prefix_lines}\n\n"
-        f"Graph Structure (use ONLY these exact classes and predicates):\n"
+        f"Graph Structure (use ONLY these exact classes and predicates; "
+        f"nodes marked '[no rdf:type]' have NO rdf:type triple, never use `a` on them):\n"
         + "\n".join(sorted(set(patterns)))
     )
 
